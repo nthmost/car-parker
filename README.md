@@ -95,7 +95,12 @@ Once configured, you get:
 
 - **Live car location on the dashboard.** A map + coordinates card appears showing where the car is right now. It reads `sensor.car_parker_car_location`, which mirrors your configured tracker — so the shipped dashboard stays generic (no need to hardcode your entity).
 - **A "Park at car" button** on the dashboard that calls `car_parker.park_at_car` — no arguments; it reads the configured tracker.
-- **Auto-park on ignition-off.** The second automation in `dashboard/car_parker.automation.yaml` fires when the car's vehicle-state sensor reaches `ignition_off` and calls `car_parker.park_at_car`. This is the freshest fix (the car refreshes its position when you shut it off). The only thing to customize is the trigger — replace `sensor.YOUR_CAR_vehicle_state` with your car's vehicle-state sensor.
+- **Auto-park on ignition-off.** The second automation in `dashboard/car_parker.automation.yaml` fires when the car's vehicle-state sensor reaches `ignition_off` and calls `car_parker.park_at_car`. This is the freshest fix (the car refreshes its position when you shut it off). Customize the two `YOUR_CAR` entities — the vehicle-state sensor in the trigger and the `device_tracker` in the condition.
+
+**A note on cloud flaps:** cloud-relayed car integrations drop every entity to `unavailable` on a transient connection error and bring them back as `ignition_off` a few minutes later. To a bare `to: ignition_off` trigger that recovery looks exactly like an engine-off, and it used to fire `park_at_car` and wipe a spot you'd already confirmed back to the pick-block prompt — hours after you parked, with the car sitting where you left it. Two layers now stop that:
+
+1. **The shipped automation** ignores transitions from `unavailable`/`unknown` (`not_from`), and skips a real ignition-off when the car's tracker is still within ~100m of the saved spot.
+2. **`park_at_car` and `park_here` themselves** refuse to replace a confirmed, GPS-saved spot when the new fix is within 100m of it (the same `LOCATION_MISMATCH_THRESHOLD_M` that drives `binary_sensor.car_away_from_parked_spot`). The car hasn't moved, so the block, side, sweep schedule and time limit are kept, and a persistent notification says so. Spots entered by text (`park_manual`) have no coordinates and are never treated as a match. To re-pick the block at the same location, call `car_parker.clear` first — which is what the dashboard's **Clear spot** button does.
 
 **A note on staleness:** cloud-relayed trackers (Subaru Starlink and similar) don't always update promptly — the fix `park_at_car`/`park_here` read may be hours old, from wherever the car last reported. Rather than refuse to park on an old fix, Car Parker always logs whatever the tracker currently says and instead watches two things on an ongoing basis: `binary_sensor.car_away_from_parked_spot` turns on when the tracker's live position drifts more than 100m from the spot on record as parked, and `binary_sensor.car_tracker_stale` turns on when the tracker itself hasn't updated in over 60 minutes — because a tracker that's simply stopped reporting shows zero drift and would otherwise look fine. Neither blocks the park itself; both just show up on the dashboard.
 
@@ -126,8 +131,8 @@ Any of these lands you in the **pick block → confirm side** flow: the car's GP
 
 | Service | Description |
 |---|---|
-| `car_parker.park_here` | Start GPS flow — pass `entity_id: person.x` or explicit `latitude`/`longitude` |
-| `car_parker.park_at_car` | Start GPS flow using the car tracker set in the options (no arguments) |
+| `car_parker.park_here` | Start GPS flow — pass `entity_id: person.x` or explicit `latitude`/`longitude`. No-op (with a notification) if a GPS-saved spot is already confirmed within 100m |
+| `car_parker.park_at_car` | Start GPS flow using the car tracker set in the options (no arguments). Same no-op rule as `park_here` |
 | `car_parker.pick_block` | Confirm which nearby block you're on (GPS flow, stage 2) |
 | `car_parker.confirm_side` | Confirm which side of the street (GPS flow, stage 3) |
 | `car_parker.park_manual` | Set location by free text (`"Anza between 7th and 8th, north side"`) or structured `street`/`block`/`side` |

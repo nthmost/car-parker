@@ -24,6 +24,7 @@ from .const import (
     ATTR_TEXT,
     CONF_CAR_TRACKER,
     DOMAIN,
+    LOCATION_MISMATCH_THRESHOLD_M,
     SERVICE_CLEAR,
     SERVICE_CONFIRM_SIDE,
     SERVICE_PARK_AT_CAR,
@@ -31,8 +32,10 @@ from .const import (
     SERVICE_PARK_MANUAL,
     SERVICE_PICK_BLOCK,
     SERVICE_SYNC_DATA,
+    STATUS_PARKED,
 )
 from .coordinator import CarParkerCoordinator
+from .parking_geo import dist_m
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -158,7 +161,48 @@ def _register_services(hass: HomeAssistant) -> None:
             blocking=False,
         )
 
+    def _already_parked_here(coord, lat: float, lng: float) -> float | None:
+        """Return the distance (m) to the confirmed spot if a new GPS fix
+        would just re-park the car where it already is; else None.
+
+        A confirmed spot is only ever a `parked` state that was saved with
+        coordinates (the GPS flows); a manually-typed spot has no lat/lng
+        and is never considered a match. The threshold is the same one
+        binary_sensor.car_away_from_parked_spot uses to decide the car has
+        moved, so "hasn't moved" means the same thing everywhere.
+        """
+        data = coord.data or {}
+        if (
+            data.get("status") != STATUS_PARKED
+            or data.get("lat") is None
+            or data.get("lng") is None
+        ):
+            return None
+        d = dist_m(data["lat"], data["lng"], lat, lng)
+        return d if d <= LOCATION_MISMATCH_THRESHOLD_M else None
+
     async def _park_at_coords(coord, lat: float, lng: float, label: str) -> None:
+        # Refuse to clobber a confirmed spot with a fresh pick-block prompt
+        # when the fix we were handed is where the car is already logged.
+        # This is what happens when a cloud car tracker flaps
+        # unavailable -> ignition_off and an ignition-off automation fires
+        # park_at_car again: the car never moved, so the spot (block, side,
+        # sweep schedule, time limit) must survive. To re-pick the block at
+        # the same location, call car_parker.clear first.
+        same_spot_m = _already_parked_here(coord, lat, lng)
+        if same_spot_m is not None:
+            _LOGGER.info(
+                "%s: fix is %dm from the confirmed spot (<= %dm) — car hasn't "
+                "moved, keeping the existing spot",
+                label, same_spot_m, LOCATION_MISMATCH_THRESHOLD_M,
+            )
+            await _notify_refusal(
+                f"**{label}** kept your existing spot: the new GPS fix is only "
+                f"{round(same_spot_m)}m from where the car is already logged as "
+                f"parked. Tap **Clear spot** first if you want to re-pick the block."
+            )
+            return
+
         def _do() -> None:
             tl = coord.tl_lookup.find_nearest(lat, lng)
             time_limit = tl.to_dict() if tl else None
