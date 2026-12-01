@@ -40,9 +40,18 @@
 # confirm side" flow; GPS alone can't tell which side you're on, so you still
 # confirm that on the dashboard.
 #
-# Replace the trigger entity_id with your car's vehicle-state sensor, and set
-# your car's device_tracker under Settings → Devices & Services → Car Parker →
-# Configure.
+# Replace the two YOUR_CAR entity_ids below with your car's vehicle-state
+# sensor and device_tracker, and set the same device_tracker under
+# Settings → Devices & Services → Car Parker → Configure.
+#
+# Two guards keep this from wiping a spot you've already confirmed:
+#   * `not_from`: cloud-backed car integrations (Subaru Starlink included) drop
+#     to `unavailable` on every transient connection error and come back as
+#     `ignition_off` minutes later. A bare `to: ignition_off` trigger fires on
+#     every one of those recoveries, and park_at_car would overwrite the
+#     confirmed spot with a fresh pick-block prompt. Recoveries are ignored.
+#   * condition: a real ignition-off while the car is still within ~100 m of
+#     the saved spot (warming it up, nudging it a few feet) isn't a new park.
 - id: car_parker_park_from_car_gps
   alias: "Car Parker — park from car GPS on ignition-off"
   description: Auto-detect the parked block when the car's ignition turns off.
@@ -51,6 +60,21 @@
     - platform: state
       entity_id: sensor.YOUR_CAR_vehicle_state  # ignition/vehicle-state sensor
       to: "ignition_off"
+      not_from:
+        - "unavailable"
+        - "unknown"
+  condition:
+    - condition: template
+      value_template: >
+        {% set lat = state_attr('sensor.parked_location', 'lat') %}
+        {% set lng = state_attr('sensor.parked_location', 'lng') %}
+        {% if not is_state('sensor.car_parker_status', 'parked')
+              or lat is none or lng is none %}
+          true
+        {% else %}
+          {% set d = distance('device_tracker.YOUR_CAR', lat, lng) %}
+          {{ d is none or d > 0.1 }}
+        {% endif %}
   action:
     # Small settle so the car's position attributes finish updating alongside
     # the ignition state before park_at_car reads them.
